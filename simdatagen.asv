@@ -1,0 +1,431 @@
+function [sim_data] = RLWMS(expe_data,isrewarding,repl)
+% This function performs one simulation of the model, and returns simulated
+% data in the same format as experimental data
+% input
+% theta: vector of parameters (size depends on model M)
+% expe_data: experimental data matrix that constrains the experiment on
+% which the model is simulated (e.g. sequence of blocks, stimuli, correct
+% actions, etc.)
+% M: structure containing information about model to be simulated.
+%% define model parameters
+rng(80);
+num = rand(1, 5);    % Generate 5 random numbers between 0 and 1
+disp(num);
+K = 5;
+betawm = 4.7;
+betarl = 9.8;
+alpha = 0.2;%learning rate
+stick = 0.4;% motor perseveration
+rho = 0.6;
+g = 0.1;
+% rho=0.02% WM weight
+
+forget = 0.3;%WM decay
+
+% model dependent parameters
+sim_data=expe_data;
+
+chunk=0;
+% set up learning rates [alpha- alpha+]
+alphaRL = [alpha alpha];
+alphaWM = [1 1];
+
+%% set up the simulation experiment
+
+% extract relevant experimental data
+Allblocks = expe_data(:,3); %currentBlock
+AllReward = expe_data(:,4); %reward obtained in action
+AllPatch = expe_data(:,15); %total patches
+AllwPat = expe_data(:,1); %selected patch
+currew = [];%creating array with rewards of patches for simulation
+
+cont = 298.7;
+for i = isrewarding
+    if i==0
+        currew(end+1)=0;
+    else 
+        currew(end+1)=70;
+    end
+end
+
+
+% identify number of blocks 
+blocks = unique(Allblocks)';
+
+% number of actions
+nA = 1;
+
+
+%% start the simulation
+% loop over blocks
+for bl = blocks
+    
+    Tb = find(Allblocks == bl);
+    % extract experiment information for current block
+    choices = AllwPat(Tb);
+    rewards = AllReward(Tb)/200;
+    ns = AllPatch(Tb);
+    ns=ns(1);
+    Allpatchrew = expe_data(Tb,5:5+ns-1)/200;
+    l=sim_data(Tb,5:5+ns-1)/200;
+    
+    % WM weight
+    Q = (1/ns)*ones(nA,ns);
+    WM = (1/ns)*ones(nA,ns);
+    b= Q;
+    reward = 0;
+    bRLs = (1/ns)*ones(nA,ns);
+    bWMs = (1/ns)*ones(nA,ns);
+    visited = 0*ones(nA,ns);
+    w = rho*min(1,K/ns);
+    w = w*ones(nA, ns);
+    b= Q(1,:);
+    %loop over trials - 
+    for k = 2:length(choices)
+        %s = stimuli(k-1);
+        
+        ctr=90;
+        if k==2
+            % make first choice same as participants
+            choice = 1;
+            [currew, crt]=update(currew,repl,8,0,choice,ctr);
+            choices(k-1)=0;
+        else
+            % make a choice
+            choice = select(b);
+            % store choice
+            [currew, crt]=update(currew,repl,8,choices(k-2),choice,ctr);
+            choices(k-1) = choice-1;
+            
+        end
+        R1=choices(k-1)+1;
+        for t=1:8
+            l(k-1,t)=currew(t);
+        end
+
+        % reward is deterministic if choice corresponds to target choice
+        r = currew(choice)/200;
+        
+        if r == 0 and 
+            visited(1,R1) = 1;
+        end
+        % store reward
+        rewards(k-1) = r;
+        pwmc  = bWMs;
+        prl = bRLs;
+        for i = 1:ns
+            w(1,i)=(pwmc(1,i)*w(1,i))/((pwmc(1,i)*w(1,i))+(prl(1,i)*(1-w(1,i))));
+        end
+        
+        % model updates
+        
+        % compute RL/H RPE
+        if r==0
+            Q(1,choice) = Q(1,choice) + alphaRL(r+1)*(r-Q(1,choice));
+            Q(1,choice)=0;
+            
+        else
+            Q(1,choice) = Q(1,choice) + alphaRL(2)*(r-Q(1,choice));
+        end
+        %update WM
+        if r==0
+            WM(1,choice) = WM(1,choice) + alphaWM(r+1)*(r-WM(1,choice));
+            WM(1,choice)=0;
+            
+        else
+            WM(1,choice) = WM(1,choice) + alphaWM(2)*(r-WM(1,choice));
+        end
+        % set up sticky choice
+        side=zeros(1,ns);
+        side(choice)=1;
+        tem = g;
+        if R1+1 == 9
+            if Allpatchrew(k-1,1) == 0 && visited(1,1)==1
+                g = 0;
+            end
+            Q(1,1) = Q(1,1) + g;
+            WM(1,1) = WM(1,1) + g;
+            g= tem;
+            if Allpatchrew(k-1,R1 - 1) == 0 && visited(1,R1-1)==1
+                g = 0;
+            end
+            WM(1, R1 - 1) = WM(1, R1 - 1) + g;
+            Q(1, R1 - 1) = Q(1, R1- 1) + g;
+            g =tem;
+
+        elseif R1 - 1 == 0
+            if Allpatchrew(k-1,8) == 0 && visited(1,8)==1
+                g = 0;
+            end
+            WM(1,8) = WM(1,8) + g;
+            Q(1,8) = Q(1,8) + g;
+            g = tem;
+            if Allpatchrew(k-1, R1 + 1) == 0 && visited(1,R1+1)==1
+                g = 0;
+            end
+            WM(1, R1 + 1) = WM(1, R1 + 1) + g;
+            Q(1, R1 + 1) = Q(1, R1 +1) + g;
+            g=tem;
+
+        else 
+            if Allpatchrew(k-1,R1 - 1) == 0 && visited(1,R1 - 1)==1
+                g = 0;
+            end
+            WM(1, R1 - 1) = WM(1, R1 - 1) + g;
+            Q(1, R1 - 1) = Q(1, R1- 1) + g;
+            g=tem;
+            if Allpatchrew(k-1,R1 + 1) == 0 && visited(1,R1 + 1)==1
+                g = 0;
+            end
+            WM(1, R1 + 1) = WM(1, R1 + 1) + g;
+            Q(1, R1 + 1) = Q(1, R1 +1) + g;
+            g=tem;
+        end
+
+        if R1+2 == 9
+            if Allpatchrew(k-1,1) == 0 && visited(1,1)==1
+                g = 0;
+            end
+            Q(1,1) = Q(1,1) + g/2;
+            WM(1,1) = WM(1,1) + g/2;
+            g= tem;
+            if Allpatchrew(k-1,R1 - 2) == 0 && visited(1,R1 - 2)==1
+                g = 0;
+            end
+            WM(1, R1 - 2) = WM(1, R1 - 2) + g/2;
+            Q(1, R1 -2) = Q(1, R1-2) + g/2;
+            g=tem;
+
+        elseif R1 - 2 == 0
+            if Allpatchrew(k-1,8) == 0 && visited(1,8)==1
+                g = 0;
+            end
+            WM(1,8) = WM(1,8) + g/2;
+            Q(1,8) = Q(1,8) + g/2;
+            g=tem;
+            if Allpatchrew(k-1,R1 + 2) == 0 && visited(1,R1 + 2)==1
+                g = 0;
+            end
+            WM(1, R1 + 2) = WM(1, R1 + 2) + g/2;
+            Q(1, R1 + 2) = Q(1, R1 +2) + g/2;
+            g=tem;
+        elseif R1+ 2 == 10
+            if Allpatchrew(k-1,2) == 0 && visited(1,2)==1
+                g = 0;
+            end
+            Q(1,2) = Q(1,2) + g/2;
+            WM(1,2) = WM(1,2) + g/2;
+            g=tem;
+            if Allpatchrew(k-1,R1 - 2) == 0 && visited(1,R1 - 2)==1
+                g = 0;
+            end
+            WM(1, R1 - 2) = WM(1, R1 - 2) + g/2;
+            Q(1, R1 -2) = Q(1, R1-2) + g/2;
+            g=tem;
+        elseif R1 - 2 == -1
+            if Allpatchrew(k-1,7) == 0 && visited(1,7)==1
+                g = 0;
+            end
+            WM(1,7) = WM(1,7) + g/2;
+            Q(1,7) = Q(1,7) + g/2;
+            g=tem;
+            if Allpatchrew(k-1,R1 + 2) == 0 && visited(1,R1+2)==1
+                g = 0;
+            end
+            WM(1, R1 + 2) = WM(1, R1 + 2) + g/2;
+            Q(1, R1 + 2) = Q(1, R1 +2) + g/2;
+            g=tem;
+        else 
+            if Allpatchrew(k-1,R1- 2) == 0 && visited(1,R1-2)==1
+                g = 0;
+            end
+            WM(1, R1 - 2) = WM(1, R1 - 2) + g/2;
+            Q(1, R1 - 2) = Q(1, R1- 2) + g/2;
+            g=tem;
+            if Allpatchrew(k-1,R1 + 2) == 0 && visited(1,R1+2)==1
+                g = 0;
+            end
+            WM(1, R1 + 2) = WM(1, R1 +2) + g/2;
+            Q(1, R1 + 2) = Q(1, R1 +2) + g/2;
+            g=tem;
+        end
+
+        if R1+3 == 9
+            if Allpatchrew(k-1,1) == 0 && visited(1,1)==1
+                g = 0;
+            end
+            Q(1,1) = Q(1,1) + g/4;
+            WM(1,1) = WM(1,1) + g/4;
+            g=tem;
+            if Allpatchrew(k-1,R1 - 3) == 0 && visited(1,R1 - 3)==1
+                g = 0;
+            end
+            WM(1, R1 - 3) = WM(1, R1 - 3) + g/4;
+            Q(1, R1 -3) = Q(1, R1-3) + g/4;
+            g=tem;
+        elseif R1+3 == 10
+            if Allpatchrew(k-1,2) == 0 && visited(1,2)==1
+                g = 0;
+            end
+            Q(1,2) = Q(1,2) + g/4;
+            WM(1,2) = WM(1,2) + g/4;
+            g=tem;
+            if Allpatchrew(k-1,R1 - 3) == 0 && visited(1,R1 - 3)==1
+                g = 0;
+            end
+            WM(1, R1 - 3) = WM(1, R1 - 3) + g/4;
+            Q(1, R1 -3) = Q(1, R1-3) + g/4;
+            g=tem;
+        elseif R1+3 == 11
+            if Allpatchrew(k-1,3) == 0 && visited(1,3)==1
+                g = 0;
+            end
+            Q(1,3) = Q(1,3) + g/4;
+            WM(1,3) = WM(1,3) + g/4;
+            g=tem;
+            if Allpatchrew(k-1,R1 - 3) == 0 && visited(1,R1 - 3)==1
+                g = 0;
+            end
+            WM(1, R1 - 3) = WM(1, R1 - 3) + g/4;
+            Q(1, R1 -3) = Q(1, R1-3) + g/4;
+            g=tem;
+        elseif R1 - 3 == 0
+            if Allpatchrew(k-1,8) == 0 && visited(1,8)==1
+                g = 0;
+            end
+            WM(1,8) = WM(1,8) + g/4;
+            Q(1,8) = Q(1,8) + g/4;
+            g=tem;
+            if Allpatchrew(k-1,R1 + 3) == 0 && visited(1,R1+3)==1
+                g = 0;
+            end
+            WM(1, R1 + 3) = WM(1, R1 + 3) + g/4;
+            Q(1, R1 + 3) = Q(1, R1 +3) + g/4;
+            g=tem;
+        elseif R1 - 3 == -1
+            if Allpatchrew(k-1,7) == 0 && visited(1,7)==1
+                g = 0;
+            end
+            WM(1,7) = WM(1,7) +g/4;
+            Q(1,7) = Q(1,7) + g/4;
+            g=tem;
+            if Allpatchrew(k-1,R1 + 3) == 0 && visited(1,R1 + 3)==1
+                g = 0;
+            end
+            WM(1, R1 + 3) = WM(1, R1 + 3) + g/4;
+            Q(1, R1 + 3) = Q(1, R1 +3) + g/4;
+            g=tem;
+        elseif R1 - 3 == -2
+            if Allpatchrew(k-1,6) == 0 && visited(1,6)==1
+                g = 0;
+            end
+            WM(1,6) = WM(1,6) + g/4;
+            Q(1,6) = Q(1,6) + g/4;
+            g=tem;
+            if Allpatchrew(k-1,R1 + 3) == 0 && visited(1,R1 + 3)==1
+                g = 0;
+            end
+            WM(1, R1 + 3) = WM(1, R1 + 3) + g/4;
+            Q(1, R1 + 3) = Q(1, R1 +3) + g/4;
+            g=tem;
+        else 
+            if Allpatchrew(k-1,R1 - 3) == 0 && visited(1,R1 - 3)==1
+                g = 0;
+            end
+            WM(1, R1 - 3) = WM(1, R1 - 3) + g/4;
+            Q(1, R1 - 3) = Q(1, R1- 3) + g/4;
+            g=tem;
+            if Allpatchrew(k-1,R1 + 3) == 0 && visited(1,R1+3)==1
+                g = 0;
+            end
+            WM(1, R1 + 3) = WM(1, R1 +3) + g/4;
+            Q(1, R1 + 3) = Q(1, R1 +3) + g/4;
+            g=tem;
+        end
+
+        W =  Q(1,:)+stick*side;
+        if r==0 
+           W(1,R1) = Q(1,R1);
+        end
+        bRL = exp(betarl*W);
+        % include random lapses
+        bRL = bRL/sum(bRL);
+        
+        % set up WM policy with sticky and compression
+        W =  WM(1,:)+stick*side;
+        if r==0 
+            W(1,R1) = WM(1,R1);
+        end
+        bWM = exp(betawm*W);
+        % include random lapses
+        bWM = bWM/sum(bWM);
+        % overall policy is the mixture
+        for s=1:ns
+            WM(1,s) = WM(1,s) + forget*(1/ns - WM(1,s));
+        end
+        for i = 1:ns
+            b(1,i) = w(1,i)*bWM(1,i) + (1-w(1,i))*bRL(1,i);
+        end
+    end
+    % store rewards and choices for this block
+    Allrewards(Tb) = rewards*200;
+    Allchoices(Tb) = choices;
+    sim_data(Tb,4)=rewards*200;
+    sim_data(Tb,1)=choices;
+    sim_data(Tb,5:5+ns-1)=l;
+end
+end
+function a = select(pr)
+    % Implement random choice selection based on a probability distribution
+    % a = find([0 cumsum(pr)] < rand, 1, 'last');
+    [~, a] = max(pr);
+end
+function [cu,cont] = update(currew,repl,patches,prev,curr,control)
+    cu = currew;
+    cont = control;
+    i=1;
+    if repl(curr) ~= 0
+        for r = repl
+            if r==0
+                i=i;
+            elseif r~=0 && i~=curr
+                if (cu(i)+r)<=200
+                    cu(i)=cu(i)+r;
+                end
+            elseif r~=0 && i==curr
+                cu(i) = 0.9*cu(i);
+                cu(i) = floor(cu(i));
+            end
+            i=i+1;
+        end
+    end
+    if patches == 8
+        if (abs(curr-prev) == 1 || abs(curr-prev) == 7)
+            cont = cont - 1;
+        elseif (abs(curr-prev) == 2 || abs(curr-prev) == 6)
+            cont = cont - 1.847;   
+        elseif (abs(curr-prev) == 3 || abs(curr-prev) == 5)
+            cont = cont - 2.415;
+        elseif (abs(curr-prev) == 4)
+            cont = cont - 2.612;
+        
+        end
+    else 
+        if (abs(curr-prev) == 1 || abs(curr-prev) == 9)
+            cont = cont - 1;
+        elseif (abs(curr-prev) == 2 || abs(curr-prev) == 8)
+            cont = cont - 1.902;   
+        elseif (abs(curr-prev) == 3 || abs(curr-prev) == 7)
+            cont = cont - 2.618;
+        elseif (abs(curr-prev) == 4 || abs(curr-prev) == 6)
+            cont = cont - 3.078;
+        elseif (abs(curr-prev) == 5)
+            cont = cont - 3.236;
+        end
+    end
+end
+isrewarding = [1,0,0,1,1,0,1,0];
+repl = [2,0,0,4,8,0,16,0];
+X = readmatrix("lab6_2.xlsx");
+expe_data = RLWMS(X,isrewarding,repl);
+writematrix(expe_data, 'simulated_data.xlsx');
